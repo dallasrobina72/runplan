@@ -5,15 +5,21 @@ import { DIST, paces, predict } from './vdot.js';
 // Seconds per km for every zone used in steps.
 export const DEFAULT_PEAK_LONG = { '5k': 12, '10k': 15, half: 19, marathon: 32 };
 
-export function zonePaces(vdot, goal, goalTime) {
+// opts.hmPace: your half marathon tempo pace (s/km); none = current predicted half marathon pace.
+// opts.x4Pace: [fast, slow] guide for Norwegian 4x4 reps (s/km); you run them by heart rate.
+export function zonePaces(vdot, goal, goalTime, opts = {}) {
   const p = paces(vdot);
   const goalPace = goalTime ? goalTime / (DIST[goal] / 1000) : predict(vdot, DIST[goal]) / (DIST[goal] / 1000);
+  const x4 = opts.x4Pace || X4_PACE;
   return {
     ...p, easy: (p.easySlow + p.easyFast) / 2, jog: p.easySlow + 20,
     race5k: p.fiveK, goal: goalPace, race: goalPace,
     hill: p.interval * 1.2, // uphill is slower: only used to estimate distance, you run hills by effort
+    hmp: opts.hmPace || predict(vdot, DIST.half) / (DIST.half / 1000),
+    x4: (x4[0] + x4[1]) / 2, x4Fast: x4[0], x4Slow: x4[1],
   };
 }
+export const X4_PACE = [300, 330]; // 5:00 to 5:30 /km
 
 // Per-goal settings: peak long run (km), weekly km range, taper weeks.
 const GOALS = {
@@ -33,10 +39,15 @@ export const TYPES = {
   intervals: { name: 'Intervals',       color: 'intervals' },
   pace:      { name: 'Race pace',       color: 'pace' },
   trial:     { name: '5K time trial',   color: 'trial' },
+  fourx4:    { name: 'Norwegian 4x4',   color: 'intervals' },
+  hmtempo:   { name: 'Half marathon pace tempo', color: 'pace' },
   shakeout:  { name: 'Shakeout',        color: 'easy' },
   race:      { name: 'Race day',        color: 'race' },
 };
-export const HARD = new Set(['fartlek', 'hills', 'tempo', 'intervals', 'pace', 'trial', 'race']);
+export const HARD = new Set(['fartlek', 'hills', 'tempo', 'intervals', 'pace', 'trial', 'race', 'fourx4', 'hmtempo']);
+// Sessions you can put in the Wednesday rotation ('plan' keeps whatever the plan picked that week).
+export const ROTATION_KINDS = ['fourx4', 'hmtempo', 'fartlek', 'tempo', 'hills', 'intervals', 'pace', 'plan'];
+export const DEFAULT_ROTATION = ['fourx4', 'hmtempo', 'fartlek'];
 
 const round = (x, step = 0.5) => Math.round(x / step) * step;
 const lerp = (a, b, t) => a + (b - a) * t;
@@ -81,6 +92,18 @@ function quality(kind, goal, phase, t) {
     const work = { min, zone: 'threshold' };
     return { type: 'tempo', steps: n === 1 ? [warm(), { kind: 'run', ...work }, cool()] : [warm(), reps(n, work, { min: 2, zone: 'jog' }), cool()] };
   }
+  if (kind === 'fourx4') {
+    // Norwegian 4x4: 35 minutes. Reps go by heart rate (85 to 95% of max); the pace is only a guide.
+    return { type: 'fourx4', steps: [{ kind: 'warm', min: 6, zone: 'easy' },
+      reps(4, { min: 4, zone: 'x4', label: 'Hard but even: heart rate up to Z4 and hold it there' }, { min: 3, zone: 'jog', label: 'Easy jog' }),
+      { kind: 'cool', min: 4, zone: 'easy' }] };
+  }
+  if (kind === 'hmtempo') {
+    // Same shape and distance as a tempo run, at your half marathon tempo pace.
+    const t2 = quality('tempo', goal, phase, t);
+    const swap = (s) => (s.zone === 'threshold' ? { ...s, zone: 'hmp' } : s);
+    return { type: 'hmtempo', steps: t2.steps.map((s) => (s.kind === 'reps' ? { ...s, work: swap(s.work) } : swap(s))) };
+  }
   if (kind === 'pace') {
     if (short) {
       const [n, km] = goal === '5k' ? pick([[5, 1], [4, 1.2], [3, 1.6]], t) : pick([[4, 2], [3, 3], [2, 4]], t);
@@ -102,6 +125,76 @@ function quality(kind, goal, phase, t) {
 }
 
 // Shrink the main set of a session (not warm-up, cool-down or a time trial) until it fits the km budget.
+// Quality session rotation (Wednesdays by default): the week's quality session goes on that day and takes the
+// next kind in your list. It runs after a week is sized, so nothing else changes; only that session's length can
+// differ (a 4x4 is about 6 km). The list follows the calendar (the week of the start date takes the first kind),
+// so rebuilding never restarts it. 5K time trials stay. The original session is kept on it (orig), so the
+// rotation can be changed or turned off later without rebuilding.
+export function rotateWorkouts(workouts, start, phase, t, profile, zp) {
+  const rot = profile.rotation;
+  if (!rot?.kinds?.length) return;
+  const slotDate = addDays(start, rot.day ?? 2);
+  if (slotDate < (rot.from || '0000')) return;
+  let slot = workouts.find((w) => w.date === slotDate);
+  if (!slot) return;
+  if (!HARD.has(slot.type)) {
+    // That day has an easy run: swap days with the week's quality session (each keeps its distance).
+    const h = workouts.find((w) => HARD.has(w.type) && w.type !== 'trial');
+    if (!h) return;
+    [slot.id, h.id, slot.date, h.date] = [h.id, slot.id, h.date, slot.date];
+    h.swap = { id: slot.id, date: slot.date };
+    slot = h;
+  }
+  if (slot.type === 'trial') return;
+  // Your own pick for that day (tap "Swap it" on the session) beats the list.
+  const kind = rot.picks?.[slotDate] || rot.kinds[Math.floor(daysBetween(mondayOf(rot.from), start) / 7) % rot.kinds.length];
+  slot.orig = { type: slot.type, steps: slot.steps, km: slot.km };
+  slot.rotated = true;
+  if (kind === 'plan' || kind === slot.type) return;
+  const s = kind === 'fourx4' ? quality('fourx4', profile.goal, phase, t) : fit(quality(kind, profile.goal, phase, t), slot.km, zp);
+  // Shorter than the session it replaces: a longer cool-down keeps the week's km (not the 4x4, which is 35 min).
+  const short = slot.km - stepsKm(s.steps, zp);
+  if (kind !== 'fourx4' && short >= 0.25) s.steps = s.steps.map((x) => (x.kind === 'cool' && x.km != null ? { ...x, km: round(x.km + short) } : x));
+  Object.assign(slot, { type: s.type, steps: s.steps, km: round(stepsKm(s.steps, zp)) });
+}
+
+// Puts a week's rotated session back as the plan had it (and swaps days back if it moved).
+export function unrotateWorkouts(workouts) {
+  for (const w of workouts.filter((x) => x.orig)) {
+    Object.assign(w, w.orig);
+    if (w.swap) {
+      const other = workouts.find((x) => x.id === w.swap.id);
+      if (other) [w.id, other.id, w.date, other.date] = [other.id, w.id, other.date, w.date];
+    }
+    delete w.orig; delete w.rotated; delete w.swap;
+  }
+}
+
+// Changes the rotation on the plan you already have: only coming sessions you haven't logged change,
+// nothing is rebuilt. With no rotation in the profile, the original sessions come back.
+export function applyRotation(plan, profile, logs, today) {
+  const zp = zonePaces(profile.vdot, profile.goal, profile.paceFrom === 'fitness' ? null : profile.goalTime, { hmPace: profile.hmPace, x4Pace: profile.x4Pace });
+  const weeks = plan.weeks.map((w) => ({ ...w, workouts: w.workouts.map((x) => ({ ...x })) }));
+  weeks.forEach((wk) => {
+    if (addDays(wk.start, 6) < today || wk.race || wk.phase === 'taper') return;
+    const open = (x) => x.date >= today && !logs[x.id];
+    // Only touch a week whose rotated session (and any run it swapped with) is still to come.
+    const touched = wk.workouts.filter((x) => x.orig || x.rotated);
+    if (touched.some((x) => !open(x) || (x.swap && !open(wk.workouts.find((y) => y.id === x.swap.id) || x)))) return;
+    unrotateWorkouts(wk.workouts);
+    const same = weeks.filter((x) => x.phase === wk.phase);
+    const t = same.length > 1 ? same.indexOf(wk) / (same.length - 1) : 0;
+    const before = wk.workouts.map((x) => x.id + x.date);
+    const probe = wk.workouts.map((x) => ({ ...x }));
+    rotateWorkouts(probe, wk.start, wk.phase, t, profile, zp);
+    // Leave a week alone if the new session would land on, or move, a run you've already done or that's past.
+    if (probe.some((x, i) => (x.id + x.date !== before[i] || x.rotated) && !open(wk.workouts[i]))) return;
+    wk.workouts = probe.sort((a, b) => a.date.localeCompare(b.date));
+    wk.km = round(wk.workouts.reduce((sum, x) => sum + x.km, 0));
+  });
+  return { ...plan, weeks };
+}
+
 export function fit(session, budgetKm, zp) {
   if (session.type === 'trial' || stepsKm(session.steps, zp) <= budgetKm) return session;
   let best = session;
@@ -169,7 +262,7 @@ function phasesFor(n, taper) {
 export function buildPlan(profile, startDate, weekOffset = 0) {
   // Your own target for the longest run overrides the default for the goal.
   const g = { ...GOALS[profile.goal], ...(profile.peakLong ? { peakLong: profile.peakLong } : {}) };
-  const zp = zonePaces(profile.vdot, profile.goal, profile.paceFrom === 'fitness' ? null : profile.goalTime);
+  const zp = zonePaces(profile.vdot, profile.goal, profile.paceFrom === 'fitness' ? null : profile.goalTime, { hmPace: profile.hmPace, x4Pace: profile.x4Pace });
   const first = mondayOf(startDate);
   const raceMonday = mondayOf(profile.raceDate);
   const n = daysBetween(first, raceMonday) / 7 + 1;
@@ -323,6 +416,8 @@ export function buildPlan(profile, startDate, weekOffset = 0) {
 
     // Starting mid-week: drop the runs on days already gone.
     if (i === 0) for (let k = workouts.length - 1; k >= 0; k--) if (workouts[k].date < startDate) workouts.splice(k, 1);
+
+    if (!isRaceWeek && phase !== 'taper' && !partWeek) rotateWorkouts(workouts, start, phase, t, profile, zp);
 
     workouts.sort((a, b) => a.date.localeCompare(b.date));
     weeks.push({

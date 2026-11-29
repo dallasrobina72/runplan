@@ -1,5 +1,5 @@
 import { load, save, exportFile, importFile, reset } from './store.js';
-import { buildPlan, zonePaces, TYPES, HARD, stepsKm, DEFAULT_PEAK_LONG } from './plan.js';
+import { buildPlan, zonePaces, TYPES, HARD, stepsKm, DEFAULT_PEAK_LONG, ROTATION_KINDS, DEFAULT_ROTATION, X4_PACE, applyRotation } from './plan.js';
 import { weekOf, weekStats, volumeCheck, rebuild, paceCheck, vdotFromResult } from './adapt.js';
 import { vdotFromRace, predict, DIST, fmtPace, fmtTime, parseTime } from './vdot.js';
 import { addDays, weekday, mondayOf, daysBetween, today, fmtDate, fmtShort, DAY } from './dates.js';
@@ -20,12 +20,24 @@ const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const persist = () => { if (!save(S)) toast('Could not save. Is storage full?'); };
 const GOAL_NAME = { '5k': '5K', '10k': '10K', half: 'Half marathon', marathon: 'Marathon' };
-const ZONE_NAME = { easy: 'Easy', jog: 'Jog', threshold: 'Threshold', tenK: '10K pace', interval: 'Interval pace', fiveK: '5K pace', race5k: '5K effort', goal: 'Race pace', race: 'Race pace', hill: 'Hill effort' };
+const ZONE_NAME = { easy: 'Easy', jog: 'Jog', threshold: 'Threshold', tenK: '10K pace', interval: 'Interval pace', fiveK: '5K pace', race5k: '5K effort', goal: 'Race pace', race: 'Race pace', hill: 'Hill effort', x4: '4x4 effort', hmp: 'Half marathon pace' };
+const ROT_LABEL = { fourx4: 'Norwegian 4x4', hmtempo: 'Half marathon pace tempo', fartlek: 'Fartlek', tempo: 'Threshold tempo', hills: 'Hill reps', intervals: 'Intervals', pace: 'Race pace', plan: "The plan's choice" };
 const allWorkouts = () => S.plan.weeks.flatMap((w) => w.workouts);
 const findWorkout = (id) => allWorkouts().find((w) => w.id === id);
 // Race-pace sessions use your goal time, unless you've chosen to follow your current fitness.
 const usesGoal = () => !!S.profile.goalTime && S.profile.paceFrom !== 'fitness';
-const zp = () => zonePaces(S.profile.vdot, S.profile.goal, usesGoal() ? S.profile.goalTime : null);
+// Easy and long runs: 7:00 to 7:20 /km by default, slower than the fitness-based easy pace, so they stay in Z2.
+// This is only what's shown; the plan's distances don't depend on it. easyPace 'fitness' = use the fitness-based pace.
+const EASY_PACE = [420, 440];
+const zp = () => {
+  const p = S.profile;
+  const z = zonePaces(p.vdot, p.goal, usesGoal() ? p.goalTime : null, { hmPace: p.hmPace, x4Pace: p.x4Pace });
+  if (p.easyPace !== 'fitness') {
+    const [f, s] = Array.isArray(p.easyPace) ? p.easyPace : EASY_PACE;
+    Object.assign(z, { easyFast: f, easySlow: s, easy: (f + s) / 2, jog: s + 20 });
+  }
+  return z;
+};
 
 // ---------- small UI helpers ----------
 function toast(msg) {
@@ -62,6 +74,12 @@ function paceText(zone) {
     const hr = hrRange(HR(), 0.6, 0.7); // Zone 2
     return `${fmtPace(p.easyFast)} to ${fmtPace(p.easySlow)} /km <span class="muted">(${kmh(p.easySlow)} to ${kmh(p.easyFast)} km/h)</span>${hr ? `<div class="hrguide">Heart rate ${hr[0]} to ${hr[1]}. Higher? Slow down.</div>` : ''}`;
   }
+  if (zone === 'x4') {
+    const hr = HR();
+    const lo = hrRange(hr, 0.8, 0.9)?.[0];
+    return `${fmtPace(p.x4Fast)} to ${fmtPace(p.x4Slow)} /km <span class="muted">(${kmh(p.x4Slow)} to ${kmh(p.x4Fast)} km/h, a starting guide)</span>${hr.max ? `<div class="hrguide">Go by heart rate: ${lo} to ${Math.round(0.95 * hr.max)}. It takes a minute or two to get there.</div>` : ''}`;
+  }
+  if (zone === 'hmp') return `${fmtPace(p.hmp)} /km <span class="muted">(${kmh(p.hmp)} km/h)</span><div class="hrguide">Your half marathon tempo pace. Change it in Settings.</div>`;
   if (zone === 'hill') return 'hard effort (ignore pace on hills)';
   if (zone === 'threshold') {
     const hr = hrRange(HR(), 0.84, 0.9);
@@ -458,6 +476,8 @@ function openWorkout(id) {
       `<option value="${x.date}">${x.d} ${fmtShort(x.date)}${wk.workouts.some((o) => o.date === x.date) ? ' (swap)' : ''}</option>`).join('')}</select></label>` : ''}
     ${HARD.has(w.type) && w.type !== 'race' ? `<p class="muted small">Hit the paces on the reps, not the whole run. Log how hard it felt so the app can tune your paces.</p>` : ''}
     ${clashNote(w)}
+    ${w.added && !S.logs[w.id] ? `<button class="btn ghost wide" data-act="del-added" data-id="${w.id}">Remove this extra run</button>` : ''}
+    ${pickHtml(w)}
     ${routeSection(w)}
     ${dayTraining(w.date)}
   `, mountRouteSection);
@@ -569,7 +589,28 @@ function dayTraining(date) {
 function openDay(date) {
   const w = allWorkouts().find((x) => x.date === date);
   if (w) return openWorkout(w.id);
-  openSheet(`<div class="sheet-head"><div><p class="eyebrow">${fmtDate(date)}</p><h2>No run</h2></div></div>${dayTraining(date)}`);
+  const wk = weekOf(S.plan, date);
+  const canAdd = wk && date >= today() && !wk.race;
+  openSheet(`<div class="sheet-head"><div><p class="eyebrow">${fmtDate(date)}</p><h2>No run</h2></div></div>
+    ${canAdd ? `<section><p class="muted small">Up for an extra run this week? It's added as an easy run and kept if you rebuild.</p>
+      <button class="btn primary wide" data-act="add-run" data-date="${date}">Add a ${extraKm(wk)} km easy run here</button></section>` : ''}
+    ${dayTraining(date)}`);
+}
+
+// An extra easy run is the length of the week's easy runs (5 km if it has none).
+const extraKmOf = (wk) => { const e = wk.workouts.filter((x) => x.type === 'easy' || x.type === 'strides').map((x) => x.km); return e.length ? Math.max(3, ...e) : 5; };
+const extraKm = extraKmOf;
+
+function addEasyRun(date) {
+  const wk = weekOf(S.plan, date);
+  if (!wk || allWorkouts().some((x) => x.date === date)) return;
+  const km = extraKm(wk);
+  const w = { id: `w${wk.n}-${weekday(date)}-x`, date, type: 'easy', steps: [{ kind: 'run', km, zone: 'easy' }], km, added: true };
+  wk.workouts = [...wk.workouts, w].sort((x, y) => x.date.localeCompare(y.date));
+  wk.km = Math.round(wk.workouts.reduce((s2, y) => s2 + y.km, 0) * 2) / 2;
+  persist();
+  toast(`Easy run added: ${wk.workouts.length} runs this week`);
+  openWorkout(w.id);
 }
 
 // Changing which days are hard on the legs rebuilds the coming weeks around them.
@@ -862,6 +903,91 @@ function renderProgress() {
 }
 
 // ---------- settings ----------
+const mmss = (sec) => fmtPace(sec);
+const easyRange = () => (Array.isArray(S.profile.easyPace) ? S.profile.easyPace : EASY_PACE);
+
+function pacesForm() {
+  const p = S.profile, z = zp();
+  const fitPace = predict(p.vdot, DIST.half) / (DIST.half / 1000);
+  const goalPace = p.goal === 'half' && p.goalTime ? p.goalTime / (DIST.half / 1000) : null;
+  const x4 = p.x4Pace || X4_PACE;
+  return `<form id="pace-form" novalidate>
+    <h3>Easy and long runs</h3>
+    <label class="toggle"><input type="checkbox" name="easyFitness" ${p.easyPace === 'fitness' ? 'checked' : ''}> Use my fitness-based easy pace instead</label>
+    <div class="row"><label class="field">From<input name="easyFast" value="${mmss(easyRange()[0])}" inputmode="numeric"></label>
+      <label class="field">to<input name="easySlow" value="${mmss(easyRange()[1])}" inputmode="numeric"></label></div>
+    <p class="muted small">Easy and long runs are capped by heart rate at the top of Z2 (${hrRange(HR(), 0.6, 0.7)?.[1] ?? 'set your max heart rate'}). If it goes higher, slow down. The pace is only a guide.</p>
+    <h3>Half marathon pace tempo</h3>
+    <div class="row"><label class="field">Pace per km<input name="hmPace" value="${mmss(z.hmp)}" inputmode="numeric"></label>
+      <button type="button" class="btn small" data-act="hmp-step" data-change="-5">5 s faster</button><button type="button" class="btn small" data-act="hmp-step" data-change="5">5 s slower</button></div>
+    <div class="row"><button type="button" class="btn small ghost" data-act="hmp-set" data-val="${Math.round(fitPace)}">Current race pace ${mmss(fitPace)}</button>
+      ${goalPace ? `<button type="button" class="btn small ghost" data-act="hmp-set" data-val="${Math.round(goalPace)}">Goal pace ${mmss(goalPace)}</button>` : ''}</div>
+    <h3>Norwegian 4x4 reps (a guide)</h3>
+    <div class="row"><label class="field">From<input name="x4Fast" value="${mmss(x4[0])}" inputmode="numeric"></label>
+      <label class="field">to<input name="x4Slow" value="${mmss(x4[1])}" inputmode="numeric"></label></div>
+    <button class="btn primary wide" type="submit">Save paces</button>
+  </form>`;
+}
+
+function rotationCard() {
+  const p = S.profile;
+  const r = p.rotation;
+  const draft = r || { day: 2, from: nextDay(2), kinds: DEFAULT_ROTATION };
+  const slots = [...draft.kinds, '', ''].slice(0, Math.max(3, draft.kinds.length + 1)).slice(0, 6);
+  const upcoming = r ? allWorkouts().filter((w) => w.rotated && w.date >= today()).slice(0, 6) : [];
+  return `<section class="card"><h2>Quality session rotation</h2>
+    <p class="muted small">One run day takes a different quality session each week, in this order, then repeats. It follows the calendar, so a rebuild never restarts it. 5K time trials, taper and race weeks stay as planned.</p>
+    <form id="rot-form" novalidate>
+      <div class="row"><label class="field">Day<select name="day">${p.runDays.filter((d) => d !== p.longRunDay).map((d) => `<option value="${d}" ${d === draft.day ? 'selected' : ''}>${DAY[d]}</option>`).join('')}</select></label>
+        <label class="field">From<input type="date" name="from" value="${draft.from}"></label></div>
+      ${slots.map((k, i) => `<label class="field">Week ${i + 1}${i >= draft.kinds.length ? ' <span class="muted small">(optional)</span>' : ''}<select name="k${i}">
+        ${i >= 1 ? `<option value="" ${k ? '' : 'selected'}>None</option>` : ''}${ROTATION_KINDS.map((x) => `<option value="${x}" ${x === k ? 'selected' : ''}>${ROT_LABEL[x]}</option>`).join('')}</select></label>`).join('')}
+      <button class="btn primary wide" type="submit">${r ? 'Save' : 'Turn on'}</button>
+      ${r ? '<button type="button" class="btn ghost wide" data-act="rot-off">Turn off</button>' : ''}
+    </form>
+    ${r ? `<p class="small"><b>Status:</b> on, ${DAY[r.day]}s from ${fmtShort(r.from)}.</p>${upcoming.length ? `<ul class="small">${upcoming.map((w) => `<li>${fmtDate(w.date)}: ${esc(TYPES[w.type].name)}, ${w.km} km${r.picks?.[w.date] ? ' <span class="muted">(your pick)</span>' : ''}</li>`).join('')}</ul>` : ''}` : '<p class="muted small"><b>Status:</b> off. Pre-filled with Norwegian 4x4, half marathon pace tempo, then fartlek.</p>'}
+    <p class="muted small">Saving changes only the coming sessions on that day; the rest of your plan stays as it is. Turning it off puts the plan's own sessions back. Your last 5 plans are kept under Previous plans.</p>
+  </section>`;
+}
+
+// On a rotation session you haven't done yet: swap it for a different one, this week only.
+function pickHtml(w) {
+  const r = S.profile.rotation;
+  if (!r || !w.rotated || S.logs[w.id] || w.date < today()) return '';
+  const picked = r.picks?.[w.date];
+  return `<section><label class="field">Not feeling this one? Swap it, this week only
+    <select data-act="rot-pick" data-date="${w.date}">
+      ${ROTATION_KINDS.map((k) => `<option value="${k}" ${k === (picked || '') ? 'selected' : ''} ${!picked && TYPES[k] && w.type === k ? 'selected' : ''}>${ROT_LABEL[k]}</option>`).join('')}
+      ${picked ? '<option value="">Back to the rotation</option>' : ''}
+    </select></label>${picked ? '<p class="muted small">Your pick for this week. The rotation carries on as normal next week.</p>' : ''}</section>`;
+}
+
+function pickSession(date, kind) {
+  const r = S.profile.rotation;
+  r.picks = { ...(r.picks || {}) };
+  if (kind) r.picks[date] = kind; else delete r.picks[date];
+  snapshot('Before swapping a session', S.profile);
+  S.plan = applyRotation(S.plan, S.profile, S.logs, today());
+  persist(); render();
+  const w = allWorkouts().find((x) => x.date === date);
+  toast(kind ? `Swapped to ${ROT_LABEL[kind]}` : 'Back to the rotation');
+  if (w) openWorkout(w.id);
+}
+
+// Changes the rotation on your current plan. Nothing is rebuilt: only coming sessions on the rotation day change.
+function setRotation(rotation, msg) {
+  snapshot('Before rotation change', S.profile);
+  S.profile.rotation = rotation;
+  S.plan = applyRotation(S.plan, S.profile, S.logs, today());
+  persist(); render(); toast(msg);
+}
+
+// The next date that is this weekday (today counts).
+function nextDay(d) {
+  const t = today();
+  return addDays(t, (d - weekday(t) + 7) % 7);
+}
+
 function renderSettings() {
   const p = S.profile;
   const pz = zp();
@@ -877,12 +1003,15 @@ function renderSettings() {
         <tr><td>Easy and long runs</td><td>${fmtPace(pz.easyFast)} to ${fmtPace(pz.easySlow)}</td><td>${kmh(pz.easySlow)} to ${kmh(pz.easyFast)} km/h</td></tr>
         <tr><td>${GOAL_NAME[p.goal]} pace from your fitness${usesGoal() ? '' : ' <span class="muted small">(used in sessions)</span>'}</td><td>${fmtPace(fitPace)}</td><td>${kmh(fitPace)} km/h</td></tr>
         ${p.goalTime ? `<tr><td>${GOAL_NAME[p.goal]} goal pace${usesGoal() ? ' <span class="muted small">(used in sessions)</span>' : ''}</td><td>${fmtPace(goalPace)}</td><td>${kmh(goalPace)} km/h</td></tr>` : ''}
+        <tr><td>Half marathon pace tempo</td><td>${fmtPace(pz.hmp)}</td><td>${kmh(pz.hmp)} km/h</td></tr>
+        <tr><td>Norwegian 4x4 reps <span class="muted small">(guide, go by heart rate)</span></td><td>${fmtPace(pz.x4Fast)} to ${fmtPace(pz.x4Slow)}</td><td>${kmh(pz.x4Slow)} to ${kmh(pz.x4Fast)} km/h</td></tr>
         <tr><td>Threshold (tempo)</td><td>${fmtPace(pz.threshold)}</td><td>${kmh(pz.threshold)} km/h</td></tr>
         <tr><td>10K pace</td><td>${fmtPace(pz.tenK)}</td><td>${kmh(pz.tenK)} km/h</td></tr>
         <tr><td>5K pace</td><td>${fmtPace(pz.fiveK)}</td><td>${kmh(pz.fiveK)} km/h</td></tr>
         <tr><td>Intervals</td><td>${fmtPace(pz.interval)}</td><td>${kmh(pz.interval)} km/h</td></tr>
       </table>
       <p class="muted small">Treadmill: set the incline to 1%, which matches running outside.</p>
+      ${pacesForm()}
 
       <h3>Fitness score: ${p.vdot}</h3>
       <label class="toggle"><input type="checkbox" data-act="auto-fit" ${p.autoFitness ? 'checked' : ''}> Adjust automatically from my runs</label>
@@ -914,6 +1043,8 @@ function renderSettings() {
         <button class="btn wide" type="submit">Save heart rate</button>
       </form>
     </section>
+
+    ${rotationCard()}
 
     <section class="card"><h2>Goal and schedule</h2>
       <form id="sched" novalidate>
@@ -985,8 +1116,28 @@ function renderSettings() {
         <label class="btn">Restore<input type="file" accept="application/json,.json" id="restore" hidden></label></div>
       <button class="btn danger wide" data-act="reset">Delete everything</button>
     </section>
-    <p class="muted small center">Runplan · free and private · version 24</p>`;
+    <p class="muted small center">Runplan · free and private · version 26</p>`;
 
+  $('#pace-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const f = e.target, p = S.profile;
+    const sec = (v) => { const s = parseTime(String(v).trim()); return s >= 180 && s <= 720 ? s : null; };
+    const ef = sec(f.easyFast.value), es = sec(f.easySlow.value), hm = sec(f.hmPace.value), xf = sec(f.x4Fast.value), xs = sec(f.x4Slow.value);
+    if (!ef || !es || !hm || !xf || !xs) return toast('Paces look like 7:10 (minutes:seconds per km), between 3:00 and 12:00');
+    p.easyPace = f.easyFitness.checked ? 'fitness' : [Math.min(ef, es), Math.max(ef, es)];
+    // Unchanged from the predicted pace: keep following your fitness. Changed: use yours.
+    p.hmPace = Math.abs(hm - Math.round(predict(p.vdot, DIST.half) / (DIST.half / 1000))) < 1 ? null : hm;
+    p.x4Pace = [Math.min(xf, xs), Math.max(xf, xs)];
+    persist(); render(); toast('Paces saved');
+  });
+  $('#rot-form').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const f = e.target;
+    const kinds = [0, 1, 2, 3, 4, 5].map((i) => f[`k${i}`]?.value).filter(Boolean);
+    if (!kinds.length) return toast('Pick at least one session');
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(f.from.value)) return toast('Pick a start date');
+    setRotation({ day: Number(f.day.value), from: f.from.value, kinds, picks: S.profile.rotation?.picks || {} }, 'Rotation saved: only those sessions changed');
+  });
   $('#hr-form').addEventListener('submit', (e) => {
     e.preventDefault();
     const f = e.target;
@@ -1189,6 +1340,19 @@ document.addEventListener('click', (e) => {
     case 'pf': pf[a.dataset.key] = a.dataset.val; return render();
     case 'ai-pick': aiChoice = a.dataset.choice; return render();
     case 'cross': return openCross(id);
+    case 'hmp-step': case 'hmp-set': {
+      const input = $('#pace-form [name=hmPace]');
+      const cur = parseTime(input.value) || Math.round(zp().hmp);
+      input.value = fmtPace(a.dataset.act === 'hmp-set' ? Number(a.dataset.val) : cur + Number(a.dataset.change));
+      return;
+    }
+    case 'rot-off': return setRotation(null, 'Rotation off: the plan\'s own sessions are back');
+    case 'add-run': return addEasyRun(a.dataset.date);
+    case 'del-added': {
+      const wk = S.plan.weeks.find((x) => x.workouts.some((y) => y.id === id));
+      if (wk) { wk.workouts = wk.workouts.filter((y) => y.id !== id); wk.km = Math.round(wk.workouts.reduce((s2, y) => s2 + y.km, 0) * 2) / 2; }
+      delete S.logs[id]; persist(); closeSheet(); return render();
+    }
     case 'cross-remove': S.cross = S.cross.filter((c) => c.id !== id); persist(); closeSheet(); return render();
     case 'ai-share': return shareForAi(a.dataset.choice, a.dataset.how);
     case 'run': return openRun(a.dataset.src, id);
@@ -1224,6 +1388,7 @@ document.addEventListener('change', (e) => {
     persist(); render();
     return toast(e.target.value === 'fitness' ? 'Race pace now follows your fitness' : 'Race pace now uses your goal time');
   }
+  if (e.target.dataset?.act === 'rot-pick') return pickSession(e.target.dataset.date, e.target.value);
   const g = e.target.closest('[data-act^="gym-"], [data-act^="tpl-"], [data-act="lib-hard"]');
   if (g && g.tagName === 'SELECT' && !g.value) return;
   if (g) {
@@ -1273,8 +1438,8 @@ function exportContext() {
     planLine: `${p.runDays.length} runs a week (${names(p.runDays)}), long run on ${DAY[p.longRunDay]}. ${S.plan.weeks.length} weeks in the plan.`,
     vdot: p.vdot,
     predictions: [['5K', 5000], ['10K', 10000], ['Half marathon', 21097.5]].map(([name, m]) => ({ name, time: fmtTime(predict(p.vdot, m)) })),
-    paces: [['Easy', 'easy'], ['Threshold', 'threshold'], ['10K', 'tenK'], ['5K', 'fiveK'], ['Interval', 'interval'], ['Race pace', 'goal']]
-      .filter(([, k]) => z[k] || k === 'easy').map(([name, k]) => ({ name, text: k === 'easy' ? `${fmtPace(z.easyFast)}-${fmtPace(z.easySlow)} /km` : `${fmtPace(z[k])} /km` })),
+    paces: [['Easy (and capped at the top of Z2)', 'easy'], ['Half marathon pace tempo', 'hmp'], ['Threshold', 'threshold'], ['10K', 'tenK'], ['5K', 'fiveK'], ['Interval', 'interval'], ['Race pace', 'goal'], ['Norwegian 4x4 guide', 'x4']]
+      .filter(([, k]) => z[k] || k === 'easy').map(([name, k]) => ({ name, text: k === 'easy' ? `${fmtPace(z.easyFast)}-${fmtPace(z.easySlow)} /km` : k === 'x4' ? `${fmtPace(z.x4Fast)}-${fmtPace(z.x4Slow)} /km, run by heart rate` : `${fmtPace(z[k])} /km` })),
     hr: { ...HR(), maxSource: { set: 'set by me', recorded: 'highest recorded', age: 'estimated from age' }[HR().maxSource] || 'not set',
       restSource: { set: 'set by me', garmin: 'Garmin 14-day average', default: 'default' }[HR().restSource] },
     vo2,

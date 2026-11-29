@@ -3,7 +3,7 @@ import { weekday, addDays, daysBetween } from './dates.js';
 
 // "hard" = hard on the legs. Hard runs are kept off these days and the day after.
 // info: how to do it, shown on the day. {85} and {95} become your heart rates at 85% and 95% of max.
-const NORWEGIAN = { name: 'Norwegian 4x4', hard: true, info: '10 min easy warm-up, then 4 x 4 min at 85 to 95% of max heart rate ({85} to {95} bpm) with 3 min easy between, then 5 min easy.' };
+const NORWEGIAN = { name: 'Norwegian 4x4 (rowing)', hard: true, info: '10 min easy warm-up, then 4 x 4 min at 85 to 95% of max heart rate ({85} to {95} bpm) with 3 min easy between, then 5 min easy.' };
 export const DEFAULT_LIBRARY = [
   { name: 'Chest & Biceps', hard: false },
   { name: 'Back & Triceps', hard: false },
@@ -17,6 +17,16 @@ export const DEFAULT_LIBRARY = [
 
 export function ensureTraining(S) {
   if (S.training) {
+    // Version 25: the running Norwegian 4x4 is a run session now, so the gym one is called "(rowing)".
+    if (!S.training.renamed4x4) {
+      const T = S.training, from = 'Norwegian 4x4', to = NORWEGIAN.name;
+      const swap = (list) => list.map((n) => (n === from ? to : n));
+      for (const x of T.library) if (x.name === from) x.name = to;
+      T.week = T.week.map(swap);
+      for (const d of Object.keys(T.overrides)) T.overrides[d] = swap(T.overrides[d]);
+      for (const k of Object.keys(T.done)) if (k.endsWith(`|${from}`)) { T.done[k.replace(`|${from}`, `|${to}`)] = T.done[k]; delete T.done[k]; }
+      T.renamed4x4 = true;
+    }
     // Added in version 24: offer the Norwegian 4x4 once, to people who set up before it existed.
     if (!S.training.has4x4) {
       if (!S.training.library.some((x) => x.name === NORWEGIAN.name)) S.training.library.push({ ...NORWEGIAN });
@@ -30,7 +40,7 @@ export function ensureTraining(S) {
     if (!library.some((x) => x.name === 'Other hard training')) library.push({ name: 'Other hard training', hard: true });
     week[d].push('Other hard training');
   }
-  S.training = { library, week, overrides: {}, done: {}, has4x4: true };
+  S.training = { library, week, overrides: {}, done: {}, has4x4: true, renamed4x4: true };
   return S.training;
 }
 

@@ -56,7 +56,7 @@ export function rebuild(profile, plan, logs, extras, today, fromToday = false) {
   if (vol && vol.km > 0) p.weeklyKm = vol.km;
   // Your recent runs can raise the starting long run, but never drop it below the longest run you set in Settings.
   if (vol && vol.longest > 0) p.longestKm = Math.max(vol.longest, profile.longestKm || 0);
-  const fresh = buildPlan(p, fromToday ? today : next, kept.length);
+  const fresh = buildPlan(p, fromToday ? today : next, kept.length ? kept.at(-1).n : (plan.weeks[0]?.n ?? 1) - 1);
   if (fromToday) {
     const cur = plan.weeks.find((w) => w.start === thisMonday);
     const wk = fresh.weeks[0];
@@ -66,7 +66,15 @@ export function rebuild(profile, plan, logs, extras, today, fromToday = false) {
       wk.km = Math.round(wk.workouts.reduce((sum, w) => sum + w.km, 0) * 2) / 2;
     }
   }
-  return { ...plan, weeks: [...kept, ...fresh.weeks], rebuilt: today };
+  // Extra easy runs you added (a 5th run) stay, unless the new plan already has a run that day.
+  const weeks = [...kept, ...fresh.weeks];
+  for (const x of plan.weeks.flatMap((w) => w.workouts).filter((w) => w.added && w.date >= (fromToday ? today : next))) {
+    const wk = fresh.weeks.find((w) => w.start <= x.date && addDays(w.start, 6) >= x.date);
+    if (!wk || wk.race || wk.workouts.some((w) => w.date === x.date)) continue;
+    wk.workouts = [...wk.workouts, x].sort((a, b) => a.date.localeCompare(b.date));
+    wk.km = Math.round(wk.workouts.reduce((sum, w) => sum + w.km, 0) * 2) / 2;
+  }
+  return { ...plan, weeks, rebuilt: today };
 }
 
 // After 3 hard sessions: all felt easy -> suggest faster paces, 2 of 3 very hard -> slower.
