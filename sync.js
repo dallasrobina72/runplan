@@ -1,6 +1,7 @@
 // Free auto-sync: Garmin -> intervals.icu -> this app.
 // Uses your personal intervals.icu API key (Settings > Developer Settings on intervals.icu).
 import { addDays } from './dates.js';
+import { crossFrom } from './cross.js';
 
 const RUN_TYPES = new Set(['Run', 'TrailRun', 'VirtualRun', 'TreadmillRun']);
 const WALK_TYPES = new Set(['Walk', 'Hike']);
@@ -9,12 +10,23 @@ const WALK_TYPES = new Set(['Walk', 'Hike']);
 // a run under 110 or a walk under 75 can only be one leg, so it is doubled.
 export const normCad = (v, walk) => (!v ? null : v < (walk ? 75 : 110) ? v * 2 : v);
 
-export async function fetchRuns({ athleteId, apiKey }, oldest, newest) {
+// Runs and walks, plus other training (rowing, cardio, HIIT...) from the same request.
+export async function fetchActivities(sync, oldest, newest) {
+  const list = await fetchList(sync, oldest, newest);
+  return { runs: runsFrom(list), cross: list.map(crossFrom).filter(Boolean) };
+}
+
+export const fetchRuns = async (sync, oldest, newest) => runsFrom(await fetchList(sync, oldest, newest));
+
+async function fetchList({ athleteId, apiKey }, oldest, newest) {
   const url = `https://intervals.icu/api/v1/athlete/${encodeURIComponent(athleteId || '0')}/activities?oldest=${oldest}&newest=${newest}`;
   const res = await fetch(url, { headers: { Authorization: 'Basic ' + btoa('API_KEY:' + apiKey) } });
   if (res.status === 401 || res.status === 403) throw new Error('intervals.icu rejected the key. Check the athlete ID and API key.');
   if (!res.ok) throw new Error(`intervals.icu error ${res.status}`);
-  const list = await res.json();
+  return res.json();
+}
+
+function runsFrom(list) {
   const num = (v) => (Number.isFinite(v) && v > 0 ? v : null);
   return list
     .filter((a) => (RUN_TYPES.has(a.type) || WALK_TYPES.has(a.type)) && (a.icu_distance || a.distance) > 0)

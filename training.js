@@ -2,6 +2,8 @@
 import { weekday, addDays, daysBetween } from './dates.js';
 
 // "hard" = hard on the legs. Hard runs are kept off these days and the day after.
+// info: how to do it, shown on the day. {85} and {95} become your heart rates at 85% and 95% of max.
+const NORWEGIAN = { name: 'Norwegian 4x4', hard: true, info: '10 min easy warm-up, then 4 x 4 min at 85 to 95% of max heart rate ({85} to {95} bpm) with 3 min easy between, then 5 min easy.' };
 export const DEFAULT_LIBRARY = [
   { name: 'Chest & Biceps', hard: false },
   { name: 'Back & Triceps', hard: false },
@@ -10,17 +12,25 @@ export const DEFAULT_LIBRARY = [
   { name: 'Plyometrics', hard: true },
   { name: 'Football', hard: true },
   { name: 'Padel', hard: true },
+  NORWEGIAN,
 ];
 
 export function ensureTraining(S) {
-  if (S.training) return S.training;
+  if (S.training) {
+    // Added in version 24: offer the Norwegian 4x4 once, to people who set up before it existed.
+    if (!S.training.has4x4) {
+      if (!S.training.library.some((x) => x.name === NORWEGIAN.name)) S.training.library.push({ ...NORWEGIAN });
+      S.training.has4x4 = true;
+    }
+    return S.training;
+  }
   const library = DEFAULT_LIBRARY.map((x) => ({ ...x }));
   const week = [[], [], [], [], [], [], []];
   for (const d of S.profile?.otherDays || []) {
     if (!library.some((x) => x.name === 'Other hard training')) library.push({ name: 'Other hard training', hard: true });
     week[d].push('Other hard training');
   }
-  S.training = { library, week, overrides: {}, done: {} };
+  S.training = { library, week, overrides: {}, done: {}, has4x4: true };
   return S.training;
 }
 

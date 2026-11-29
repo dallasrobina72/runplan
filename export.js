@@ -18,6 +18,7 @@ export function pickRuns(runs, choice, today) {
   if (choice === 'last5') return done.slice(-5);
   if (choice === 'weeks4') return done.filter((r) => r.date > addDays(today, -28));
   if (choice && choice.startsWith('id:')) return done.filter((r) => r.id === choice.slice(3));
+  if (choice && choice.startsWith('cross:')) return [];
   return done;
 }
 
@@ -50,12 +51,33 @@ function runText(r, c) {
   return t;
 }
 
+// One session of other training (rowing, cardio, HIIT...).
+function crossText(x, c) {
+  const max = c.hr.max;
+  const ofMax = (v) => (max ? ` (${Math.round((100 * v) / max)}% of max)` : '');
+  let t = `### ${longDate(x.date)} · ${x.name === x.kind ? x.kind : `${x.name} (${x.kind}`}${x.name === x.kind ? ' (from Garmin)' : ', from Garmin)'}\n`;
+  t += line('Done', [`time ${fmtTime(x.sec)}`, x.km && `${x.km} km`]);
+  t += line('Heart rate', [x.hr && `average ${Math.round(x.hr)} bpm${ofMax(x.hr)}`, x.maxHr && `max ${Math.round(x.maxHr)} bpm${ofMax(x.maxHr)}`]);
+  const z = c.zonesFor(x);
+  if (z && z.total) t += `- Time in zones: ${z.sec.map((s, i) => `Z${i + 1} ${fmtTime(Math.round(s))} (${pct(s, z.total)}%)`).join(', ')}\n`;
+  const f = c.effortsFor(x);
+  if (f) t += `- Hard efforts above ${f.threshold} bpm (85% of max): ${f.count}. ${f.efforts.map((e) => `#${e.n} at ${fmtTime(e.start)}: ${fmtTime(e.sec)} above, average ${e.avgHr}, peak ${e.maxHr} (${e.pctMax}% of max)`).join('; ')}\n`;
+  t += line('Other', [x.cal && `${Math.round(x.cal)} calories`, x.load && `training load ${Math.round(x.load)}`]);
+  const gym = c.gymOn(x.date);
+  if (gym.length) t += `- Planned that day: ${gym.join(', ')}\n`;
+  return t;
+}
+
 // c: everything about you the app already knows (see app.js exportContext()).
 export function buildExport(allRuns, choice, today, c) {
   const runs = pickRuns(allRuns, choice, today);
-  const label = choice.startsWith('id:') ? 'One run' : CHOICES[choice].label;
+  const single = choice.startsWith('cross:') ? (c.cross || []).filter((x) => x.id === choice.slice(6)) : null;
+  // Other training in the same stretch of time as the runs (none for a single run).
+  const from = choice === 'weeks4' ? addDays(today, -27) : runs[0]?.date;
+  const cross = single || (choice.startsWith('id:') || !from ? [] : (c.cross || []).filter((x) => x.date >= (choice === 'all' ? '0' : from) && x.date <= today));
+  const label = single ? 'One session of other training' : choice.startsWith('id:') ? 'One run' : CHOICES[choice].label;
   let t = `# My running data (from Runplan)\n\n`;
-  t += `Exported ${longDate(today)}. ${label}: ${runs.length} run${runs.length === 1 ? '' : 's'}${runs.length ? `, ${longDate(runs[0].date)} to ${longDate(runs.at(-1).date)}` : ''}.\n`;
+  t += single ? `Exported ${longDate(today)}. ${label}.\n` : `Exported ${longDate(today)}. ${label}: ${runs.length} run${runs.length === 1 ? '' : 's'}${runs.length ? `, ${longDate(runs[0].date)} to ${longDate(runs.at(-1).date)}` : ''}${cross.length ? `, plus ${cross.length} session${cross.length === 1 ? '' : 's'} of other training` : ''}.\n`;
   t += `Paces are minutes:seconds per km. Heart rate zones use heart rate reserve (resting to max).\n\n`;
 
   t += `## About me\n`;
@@ -84,9 +106,13 @@ export function buildExport(allRuns, choice, today, c) {
     t += '\n';
   }
 
-  t += `## Runs (newest first)\n\n`;
-  t += runs.length ? [...runs].reverse().map((r) => runText(r, c)).join('\n') : 'No runs yet.\n';
+  if (!single) {
+    t += `## Runs (newest first)\n\n`;
+    t += runs.length ? [...runs].reverse().map((r) => runText(r, c)).join('\n') : 'No runs yet.\n';
+  }
+  if (cross.length) t += `${single ? '' : '\n'}## Other training${single ? '' : ' (newest first)'}\nRowing, cardio, HIIT and similar, recorded on a Garmin watch.${single ? '' : ' Not counted in the run numbers above.'}\n\n${[...cross].reverse().map((x) => crossText(x, c)).join('\n')}`;
   if (c.next.length) t += `\n## Coming up\n${c.next.map((w) => `- ${longDate(w.date)}: ${c.typeName(w.type)}, ${w.km} km`).join('\n')}\n`;
   if (c.raceDate) t += `\nRace day is ${longDate(c.raceDate)}, ${daysBetween(today, c.raceDate)} days from the export.\n`;
-  return { text: t, count: runs.length, file: `Runplan-${choice.startsWith('id:') ? `run-${runs[0]?.date || today}` : `${CHOICES[choice].file}-${today}`}.txt` };
+  const file = single ? `session-${single[0]?.date || today}` : choice.startsWith('id:') ? `run-${runs[0]?.date || today}` : `${CHOICES[choice].file}-${today}`;
+  return { text: t, count: runs.length + (single ? single.length : 0), file: `Runplan-${file}.txt` };
 }

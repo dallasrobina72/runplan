@@ -5,6 +5,7 @@ const blank = () => ({
   profile: null, plan: null, logs: {}, extras: [], vdotHistory: [],
   sync: { athleteId: '0', apiKey: '', lastSync: null, imported: [] },
   seen: {}, lastBackup: null, training: null, planHistory: [],
+  cross: [], // other training from Garmin (rowing, cardio, HIIT...)
   routes: {}, savedRoutes: [], routing: { key: '', hill: null, last: null }, // routes by date, your saved routes, route key and hill
 });
 

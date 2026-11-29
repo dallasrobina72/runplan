@@ -325,3 +325,6 @@ input[type="range"] { padding: 0; min-height: 36px; accent-color: var(--accent);
 .btn.small { min-height: 40px; padding: 6px 14px; width: auto; flex: none; }
 .leaflet-container { font: inherit; background: var(--surface-2); }
 .leaflet-tooltip { font-size: 13px; }
+
+/* Other training listed on a day. */
+.link.block { display: block; text-align: left; padding: 8px 0; }

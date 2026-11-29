@@ -3,7 +3,8 @@ import { buildPlan, zonePaces, TYPES, HARD, stepsKm, DEFAULT_PEAK_LONG } from '.
 import { weekOf, weekStats, volumeCheck, rebuild, paceCheck, vdotFromResult } from './adapt.js';
 import { vdotFromRace, predict, DIST, fmtPace, fmtTime, parseTime } from './vdot.js';
 import { addDays, weekday, mondayOf, daysBetween, today, fmtDate, fmtShort, DAY } from './dates.js';
-import { fetchRuns, applyRuns, syncWindow, fetchStreams, runWalk, hrHistogram } from './sync.js';
+import { fetchActivities, applyRuns, syncWindow, fetchStreams, runWalk, hrHistogram } from './sync.js';
+import { applyCross, hr5, fromHr5, hardEfforts, fourByFour } from './cross.js';
 import { weeklyBars, line, dots, wireCharts } from './charts.js';
 import { ensureTraining, sessionsOn, isHard, hardDays, addSession, removeSession, moveSession, applyHardDays, clashFor, swapOption } from './training.js';
 import { runList, filterRuns, records, compare, averages } from './analysis.js';
@@ -350,6 +351,7 @@ function renderToday() {
   else if (sessionsOn(T(), t).length) main = '';
   else main = `<div class="card empty"><p class="title">Rest day</p><p class="muted">Recovery is training too.</p></div>`;
   main += sessionsOn(T(), t).map((n) => gymCard(t, n)).join('');
+  main += (S.cross || []).filter((c) => c.date === t).map(crossCard).join('');
 
   let week = '';
   if (wk) {
@@ -465,10 +467,65 @@ function openWorkout(id) {
 const T = () => ensureTraining(S);
 const doneKey = (date, name) => `${date}|${name}`;
 
+// ---------- other training (rowing, cardio, HIIT...) ----------
+const sessionInfo = (name) => {
+  const info = T().library.find((x) => x.name === name)?.info;
+  const max = HR().max;
+  return info && max ? info.replace('{85}', Math.round(0.85 * max)).replace('{95}', Math.round(0.95 * max)) : info?.replace(/ \(\{85\} to \{95\} bpm\)/, '');
+};
+const crossById = (id) => (S.cross || []).find((c) => c.id === id);
+
+function crossCard(c) {
+  return `<button class="card workout" data-act="cross" data-id="${c.id}" style="--type: var(--c-gym)"><span class="type-bar"></span>
+    <span class="grow"><span class="eyebrow">${fmtDate(c.date)} · ${esc(c.kind)} from Garmin</span><span class="title">${esc(c.name)}</span>
+    <span class="muted small">${fmtTime(c.sec)}${c.hr ? ` · ${Math.round(c.hr)} bpm` : ''}${c.maxHr ? ` (max ${Math.round(c.maxHr)})` : ''}</span></span>
+    <span class="status done" aria-label="Done">&#10003;</span></button>`;
+}
+
+// The hard efforts in a session, checked against a Norwegian 4x4 (4 x 4 min at 85 to 95% of max heart rate).
+function effortsHtml(c) {
+  const max = HR().max;
+  if (!max) return '<p class="muted small">Add your max heart rate in Settings to see the hard efforts.</p>';
+  if (!c.hr5) return `<p class="muted small">${c.hr5Done ? 'No second-by-second heart rate for this session.' : 'Second-by-second heart rate comes with the next sync.'}</p>`;
+  const f = fourByFour(hardEfforts(fromHr5(c.hr5), Math.round(0.85 * max)), max);
+  if (!f) return `<p class="small">No efforts of 90 s or more above ${Math.round(0.85 * max)} bpm (85% of your max ${max}). For a 4x4, each effort should get you there.</p>`;
+  const mins = (s) => fmtTime(s);
+  return `<p class="small"><b>${f.count} hard effort${f.count === 1 ? '' : 's'}</b> above ${f.threshold} bpm (85% of max), ${mins(f.totalSec)} in total.${f.count === 4 ? ' That\'s the full 4x4.' : f.count > 4 ? ' More than 4: a short dip in the middle of an effort can split it in two.' : ''}</p>
+    <table class="table"><tr><th>Effort</th><th>Time above ${f.threshold}</th><th>Average</th><th>Peak</th></tr>
+    ${f.efforts.map((e) => `<tr><td>${e.n} <span class="muted small">at ${mins(e.start)}</span></td><td>${mins(e.sec)}${e.verdict === 'good' ? '' : ` <span class="muted small">${e.verdict}</span>`}</td><td>${e.avgHr}</td><td>${e.maxHr} <span class="muted small">${e.pctMax}%</span></td></tr>`).join('')}</table>
+    <p class="muted small">Target: 4 minutes at ${f.threshold} to ${f.top} bpm, 3 minutes easy between. Heart rate takes a minute or two to climb, so 2.5 to 3.5 minutes above ${f.threshold} in each effort is right. Over ${f.top} means ease off a little.</p>`;
+}
+
+function openCross(id) {
+  const c = crossById(id);
+  if (!c) return;
+  const z = c.hrHist ? zoneTimes([{ hrHist: c.hrHist }], HR()) : c.hr ? zoneTimes([{ hr: c.hr, sec: c.sec }], HR()) : null;
+  const max = HR().max;
+  const pts = (c.hr5 || []).map((v, i) => ({ v, i })).filter((p, i) => p.v && i % 3 === 0).map((p) => ({ label: `${Math.floor((p.i * 5) / 60)} min`, y: p.v, note: `${Math.floor((p.i * 5) / 60)}:${String((p.i * 5) % 60).padStart(2, '0')} in` }));
+  openSheet(`<div class="sheet-head"><div><p class="eyebrow">${fmtDate(c.date)} · ${esc(c.kind)} from Garmin</p><h2>${esc(c.name)}</h2></div></div>
+    <table class="table">
+      <tr><td>Time</td><td>${fmtTime(c.sec)}</td></tr>
+      ${c.hr ? `<tr><td>Average heart rate</td><td>${Math.round(c.hr)} bpm${max ? ` <span class="muted small">${Math.round((100 * c.hr) / max)}% of max</span>` : ''}</td></tr>` : ''}
+      ${c.maxHr ? `<tr><td>Max heart rate</td><td>${Math.round(c.maxHr)} bpm${max ? ` <span class="muted small">${Math.round((100 * c.maxHr) / max)}% of max</span>` : ''}</td></tr>` : ''}
+      ${c.km ? `<tr><td>Distance</td><td>${c.km} km</td></tr>` : ''}
+      ${c.cal ? `<tr><td>Calories</td><td>${Math.round(c.cal)}</td></tr>` : ''}
+      ${c.load ? `<tr><td>Training load</td><td>${Math.round(c.load)}</td></tr>` : ''}
+    </table>
+    <h3>Hard efforts</h3>${effortsHtml(c)}
+    ${pts.length > 5 ? `<h3>Heart rate</h3>${line(pts, { fmt: (v) => String(Math.round(v)), unit: ' bpm', label: 'Heart rate through the session' })}` : ''}
+    ${z && z.total ? `<h3>Heart rate zones</h3>${zoneBars(z)}` : ''}
+    <p class="muted small">Other training is kept apart from your runs: it doesn't change run distances, paces or your fitness score.</p>
+    <div class="actions">
+      <button class="btn primary" data-act="ai-share" data-choice="cross:${c.id}">Share this session</button>
+      <button class="btn ghost" data-act="cross-remove" data-id="${c.id}">Remove</button>
+    </div>`);
+}
+
 function gymCard(date, name) {
   const done = T().done[doneKey(date, name)];
   return `<button class="card workout gym" data-day="${date}" style="--type: var(--c-gym)"><span class="type-bar"></span>
-    <span class="grow"><span class="eyebrow">${fmtDate(date)} · ${isHard(T(), name) ? 'Hard on legs' : 'Gym'}</span><span class="title">${esc(name)}</span></span>
+    <span class="grow"><span class="eyebrow">${fmtDate(date)} · ${isHard(T(), name) ? 'Hard on legs' : 'Gym'}</span><span class="title">${esc(name)}</span>
+      ${sessionInfo(name) ? `<span class="muted small">${esc(sessionInfo(name))}</span>` : ''}</span>
     ${done ? '<span class="status done" aria-label="Done">&#10003;</span>' : ''}</button>`;
 }
 
@@ -499,10 +556,11 @@ function dayTraining(date) {
       const done = T().done[doneKey(date, n)];
       return `<div class="gymrow">
         <button class="tick ${done ? 'on' : ''}" data-act="gym-done" data-date="${date}" data-name="${esc(n)}" aria-label="${done ? 'Mark not done' : 'Mark done'}">&#10003;</button>
-        <span class="grow">${esc(n)}${isHard(T(), n) ? ' <span class="muted small">hard on legs</span>' : ''}</span>
+        <span class="grow">${esc(n)}${isHard(T(), n) ? ' <span class="muted small">hard on legs</span>' : ''}${sessionInfo(n) ? `<br><span class="muted small">${esc(sessionInfo(n))}</span>` : ''}</span>
         <select data-act="gym-move" data-date="${date}" data-name="${esc(n)}" aria-label="Move ${esc(n)}"><option value="">Move</option>${days.map((x) => `<option value="${x.date}">${x.d} ${fmtShort(x.date)}</option>`).join('')}</select>
         <button class="link" data-act="gym-remove" data-date="${date}" data-name="${esc(n)}">Remove</button></div>`;
     }).join('') || '<p class="muted small">Nothing planned.</p>'}
+    ${(S.cross || []).filter((c) => c.date === date).map((c) => `<button class="link block" data-act="cross" data-id="${c.id}">From Garmin: ${esc(c.name)} · ${fmtTime(c.sec)}${c.hr ? ` · ${Math.round(c.hr)} bpm` : ''} &rsaquo;</button>`).join('')}
     <select class="add-session" data-act="gym-add" data-date="${date}" aria-label="Add a session"><option value="">+ Add a session to this day</option>${T().library.map((x) => `<option value="${esc(x.name)}">${esc(x.name)}</option>`).join('')}</select>
     <p class="muted small">Changes here are for this date only. Set your usual week in Settings.</p></section>
     ${(() => { const nx = allWorkouts().find((x) => x.date === addDays(date, 1)); return nx && clashFor(T(), nx, HARD)?.when === 'after' ? clashNote(nx) : ''; })()}`;
@@ -798,7 +856,9 @@ function renderProgress() {
         <span class="row-between"><span><b>${fmtDate(r.date)}</b> · ${esc(isExtra ? (r.name || (r.walk ? 'Walk' : 'Extra run')) : TYPES[r.type]?.name || r.type)}</span>
         <span class="muted small">${r.walk ? 'Walk' : r.treadmill ? 'Treadmill' : 'Outdoor'} &rsaquo;</span></span>
         <span class="muted small">${r.km} km${r.sec ? ` · ${fmtTime(r.sec)} · ${paceOf(r.sec, r.km)}` : ''}${r.hr ? ` · ${Math.round(r.hr)} bpm` : ''}${r.maxHr ? ` (max ${Math.round(r.maxHr)})` : ''}${r.cad ? ` · ${Math.round(r.cad)} spm` : ''}</span></button>`;
-    }).join('')}<p class="muted small">Tap a run for all its numbers, to switch treadmill or outdoor, or to delete it.</p></section>` : ''}`;
+    }).join('')}<p class="muted small">Tap a run for all its numbers, to switch treadmill or outdoor, or to delete it.</p></section>` : ''}
+    ${(S.cross || []).length ? `<section><h2>Other training</h2>${[...S.cross].reverse().slice(0, 8).map(crossCard).join('')}
+      <p class="muted small">Rowing, cardio, HIIT and similar from Garmin. Kept apart from your runs.</p></section>` : ''}`;
 }
 
 // ---------- settings ----------
@@ -925,7 +985,7 @@ function renderSettings() {
         <label class="btn">Restore<input type="file" accept="application/json,.json" id="restore" hidden></label></div>
       <button class="btn danger wide" data-act="reset">Delete everything</button>
     </section>
-    <p class="muted small center">Runplan · free and private · version 23</p>`;
+    <p class="muted small center">Runplan · free and private · version 24</p>`;
 
   $('#hr-form').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -1004,8 +1064,9 @@ async function runSync(loud) {
   if (status) status.textContent = 'Syncing...';
   try {
     const [from, to] = syncWindow(today(), S.sync.lastSync);
-    const runs = await fetchRuns(S.sync, from, to);
+    const { runs, cross } = await fetchActivities(S.sync, from, to);
     const r = applyRuns(S, runs);
+    const crossAdded = applyCross(S, cross);
     // Max cadence and run/walk time need each run's second-by-second data: fetched once per run.
     // Runs synced before heart rate zones existed get fetched once more for their heart rate.
     const needStreams = [...Object.values(S.logs), ...S.extras]
@@ -1020,6 +1081,15 @@ async function runSync(loud) {
         rec.streamsDone = true;
         rec.hrV = 2; // version 2: moving time only
       } catch { rec.streamTries = (rec.streamTries || 0) + 1; }
+    }
+    // Other training: heart rate every 5 s (for the chart and hard efforts) and time in zones.
+    for (const c of S.cross.filter((x) => !x.hr5Done && (x.streamTries || 0) < 4).slice(0, 4)) {
+      try {
+        const data = await fetchStreams(S.sync, c.extId);
+        c.hr5 = hr5(data);
+        c.hrHist = hrHistogram({ time: data.time, heartrate: data.heartrate }); // no cadence filter: rowing isn't steps
+        c.hr5Done = true;
+      } catch { c.streamTries = (c.streamTries || 0) + 1; }
     }
     try {
       // Garmin daily wellness via intervals.icu: resting heart rate and VO2 max, last 120 days.
@@ -1037,10 +1107,10 @@ async function runSync(loud) {
     } catch { /* resting heart rate is a nice-to-have */ }
     S.sync.lastSync = today();
     S.sync.lastError = '';
-    S.sync.lastResult = `Last sync ${fmtDate(today())}: found ${runs.length} run${runs.length === 1 ? '' : 's'} from ${fmtShort(from)}, ${r.matched} ticked off the plan, ${r.extra} added as extra runs, ${r.updated} updated.`;
+    S.sync.lastResult = `Last sync ${fmtDate(today())}: found ${runs.length} run${runs.length === 1 ? '' : 's'} from ${fmtShort(from)}, ${r.matched} ticked off the plan, ${r.extra} added as extra runs, ${r.updated} updated${crossAdded ? `, ${crossAdded} other training added` : ''}.`;
     persist();
     render();
-    if (loud || r.matched || r.extra) toast(`Synced: ${r.matched} planned run${r.matched === 1 ? '' : 's'}, ${r.extra} extra`);
+    if (loud || r.matched || r.extra || crossAdded) toast(`Synced: ${r.matched} planned run${r.matched === 1 ? '' : 's'}, ${r.extra} extra${crossAdded ? `, ${crossAdded} other training` : ''}`);
   } catch (ex) {
     S.sync.lastError = `Sync failed ${fmtDate(today())}: ${ex.message === 'Failed to fetch' || ex.message === 'Load failed' ? 'could not reach intervals.icu (no connection, or the browser blocked the request).' : ex.message}`;
     persist();
@@ -1118,6 +1188,8 @@ document.addEventListener('click', (e) => {
     }
     case 'pf': pf[a.dataset.key] = a.dataset.val; return render();
     case 'ai-pick': aiChoice = a.dataset.choice; return render();
+    case 'cross': return openCross(id);
+    case 'cross-remove': S.cross = S.cross.filter((c) => c.id !== id); persist(); closeSheet(); return render();
     case 'ai-share': return shareForAi(a.dataset.choice, a.dataset.how);
     case 'run': return openRun(a.dataset.src, id);
     case 'walk': { const r = S.extras.find((x) => x.id === id); r.walk = !r.walk; persist(); render(); return openRun('extra', id); }
@@ -1208,12 +1280,14 @@ function exportContext() {
     vo2,
     zones: zoneBpm(HR()),
     usualWeek: T().week.map((list, d) => (list.length ? `${DAY[d]} ${list.join(' + ')}` : '')).filter(Boolean).join('; ') || null,
-    zonesFor: (r) => zoneTimes([r], HR()),
+    zonesFor: (r) => (r.hrHist || r.hr ? zoneTimes([r.hrHist ? { hrHist: r.hrHist } : { hr: r.hr, sec: r.sec }], HR()) : null),
     zonesTotal: (runs) => zoneTimes(runs, HR()),
     gymOn: (date) => sessionsOn(T(), date),
     typeName: (type) => TYPES[type]?.name || 'Run',
     weeks: S.plan.weeks.map((w) => ({ n: w.n, start: w.start, end: addDays(w.start, 6), planned: w.km, done: weekStats(w, S.logs, S.extras).done })),
     next: allWorkouts().filter((w) => w.date > t && !S.logs[w.id]).slice(0, 3),
+    cross: S.cross || [],
+    effortsFor: (x) => (x.hr5 && HR().max ? fourByFour(hardEfforts(fromHr5(x.hr5), Math.round(0.85 * HR().max)), HR().max) : null),
   };
 }
 
@@ -1227,9 +1301,9 @@ function exportRuns() {
 
 async function shareForAi(choice, how) {
   const { text, count, file } = buildExport(exportRuns(), choice, today(), exportContext());
-  if (!count) return toast('No runs to share yet');
+  if (!count) return toast('Nothing to share yet');
   if (how === 'copy') {
-    try { await navigator.clipboard.writeText(text); toast(`Copied ${count} run${count === 1 ? '' : 's'}`); }
+    try { await navigator.clipboard.writeText(text); toast(choice.startsWith('cross:') ? 'Copied' : `Copied ${count} run${count === 1 ? '' : 's'}`); }
     catch { toast('Copying was blocked. Use Share file instead.'); }
     return;
   }
