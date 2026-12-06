@@ -3,7 +3,7 @@
 // Coordinates are [lat, lon, height in m] throughout; OpenRouteService itself wants [lon, lat].
 import { HARD } from './plan.js';
 
-const BASE = 'https://api.openrouteservice.org/v2/directions/foot-walking/geojson';
+const BASE = 'https://api.heigit.org/openrouteservice/v2/directions/foot-walking/geojson';
 const r5 = (v) => Math.round(v * 1e5) / 1e5;
 const r2 = (v) => Math.round(v * 100) / 100;
 

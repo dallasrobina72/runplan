@@ -431,7 +431,7 @@ export function routeAction(a) {
     case 'rt-test-key': {
       // A short path near your last start (or central Bristol), opened as a normal page so nothing hides the answer.
       const p = R().last || { lat: 51.4545, lon: -2.5879 };
-      window.open(`https://api.openrouteservice.org/v2/directions/foot-walking?api_key=${encodeURIComponent(R().key)}&start=${p.lon},${p.lat}&end=${(p.lon + 0.003).toFixed(5)},${(p.lat + 0.002).toFixed(5)}`, '_blank');
+      window.open(`https://api.heigit.org/openrouteservice/v2/directions/foot-walking?api_key=${encodeURIComponent(R().key)}&start=${p.lon},${p.lat}&end=${(p.lon + 0.003).toFixed(5)},${(p.lat + 0.002).toFixed(5)}`, '_blank');
       break;
     }
     case 'rt-hill-reset': H.bottom = H.top = H.result = null; drawHill({}); $('#rt-hill').innerHTML = hillControls(); break;
