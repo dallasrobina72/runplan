@@ -814,7 +814,7 @@ function renderProgress() {
     </section>
 
     <section class="card"><h2>Share</h2>
-      <p class="muted small">A text file of your runs: plan, pace, heart rate, zones, cadence, effort and notes.</p>
+      <p class="muted small">A text file of your runs: every planned run next to what you did, pace, heart rate, zones, cadence, effort, notes and your daily resting heart rate.</p>
       <div class="seg mini" role="group" aria-label="Which runs">${Object.entries(CHOICES).map(([k, c]) =>
         `<button class="${aiChoice === k ? 'on' : ''}" data-act="ai-pick" data-choice="${k}" aria-pressed="${aiChoice === k}">${c.label}</button>`).join('')}</div>
       <div class="row"><button class="btn primary" data-act="ai-share" data-choice="${aiChoice}">Share file</button>
@@ -1116,7 +1116,7 @@ function renderSettings() {
         <label class="btn">Restore<input type="file" accept="application/json,.json" id="restore" hidden></label></div>
       <button class="btn danger wide" data-act="reset">Delete everything</button>
     </section>
-    <p class="muted small center">Runplan · free and private · version 27</p>`;
+    <p class="muted small center">Runplan · free and private · version 28</p>`;
 
   $('#pace-form').addEventListener('submit', (e) => {
     e.preventDefault();
@@ -1243,14 +1243,14 @@ async function runSync(loud) {
       } catch { c.streamTries = (c.streamTries || 0) + 1; }
     }
     try {
-      // Garmin daily wellness via intervals.icu: resting heart rate and VO2 max, last 120 days.
+      // Garmin daily wellness via intervals.icu: resting heart rate, sleeping heart rate (if sent) and VO2 max, last 120 days.
       const res = await fetch(`https://intervals.icu/api/v1/athlete/${encodeURIComponent(S.sync.athleteId || '0')}/wellness?oldest=${addDays(today(), -120)}&newest=${today()}`,
         { headers: { Authorization: 'Basic ' + btoa('API_KEY:' + S.sync.apiKey) } });
       if (res.ok) {
         const ok = (x, lo, hi) => (Number.isFinite(x) && x > lo && x < hi ? x : null);
         S.sync.wellness = (await res.json())
-          .map((d) => ({ date: String(d.id || d.date || '').slice(0, 10), rhr: ok(d.restingHR, 25, 110), vo2: ok(d.vo2max ?? d.vo2Max ?? d.VO2max, 20, 95) }))
-          .filter((d) => d.date && (d.rhr || d.vo2))
+          .map((d) => ({ date: String(d.id || d.date || '').slice(0, 10), rhr: ok(d.restingHR, 25, 110), sleepHr: ok(d.avgSleepingHR, 25, 120), vo2: ok(d.vo2max ?? d.vo2Max ?? d.VO2max, 20, 95) }))
+          .filter((d) => d.date && (d.rhr || d.vo2 || d.sleepHr))
           .sort((a, b) => a.date.localeCompare(b.date));
         const rhr = S.sync.wellness.filter((d) => d.rhr && d.date >= addDays(today(), -14)).map((d) => d.rhr);
         if (rhr.length) S.sync.restHr = Math.round(rhr.reduce((a, b) => a + b, 0) / rhr.length);
@@ -1451,6 +1451,10 @@ function exportContext() {
     typeName: (type) => TYPES[type]?.name || 'Run',
     weeks: S.plan.weeks.map((w) => ({ n: w.n, start: w.start, end: addDays(w.start, 6), planned: w.km, done: weekStats(w, S.logs, S.extras).done })),
     next: allWorkouts().filter((w) => w.date > t && !S.logs[w.id]).slice(0, 3),
+    // Every planned run up to today, with whether it was done or skipped, so missed runs show too.
+    planned: allWorkouts().filter((w) => w.date <= t).sort((a, b) => a.date.localeCompare(b.date))
+      .map((w) => ({ id: w.id, date: w.date, type: w.type, km: w.km, steps: w.steps.map((s) => plain(stepHtml(s))), status: S.logs[w.id]?.status || null, note: S.logs[w.id]?.note || '' })),
+    daily: (S.sync.wellness || []).filter((d) => d.rhr || d.sleepHr),
     cross: S.cross || [],
     effortsFor: (x) => (x.hr5 && HR().max ? fourByFour(hardEfforts(fromHr5(x.hr5), Math.round(0.85 * HR().max)), HR().max) : null),
   };

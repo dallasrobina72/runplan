@@ -481,7 +481,7 @@ test('route choice: hills take the hilliest, hard runs the flattest, easy runs t
 test('loop: sends the right request and corrects a loop that comes back too long', async () => {
   const calls = [];
   const r = await makeLoop('KEY123', HOME, 8, 'long', fakeOrs(1.3, calls), () => 0.5);
-  assert.equal(calls[0].url, 'https://api.openrouteservice.org/v2/directions/foot-walking/geojson');
+  assert.equal(calls[0].url, 'https://api.heigit.org/openrouteservice/v2/directions/foot-walking/geojson');
   assert.equal(calls[0].opts.headers.Authorization, 'KEY123');
   assert.deepEqual(calls[0].body.coordinates, [[-2.6205, 51.4545]]); // OpenRouteService wants lon, lat
   assert.equal(calls[0].body.elevation, true);
@@ -647,12 +647,59 @@ test('share for AI: file has context, newest run first, and every number for a r
   assert.match(c, /- Running 21:40 \(98%\), walking 0:30/);
   assert.match(c, /- Other: climb 9 m · 277 calories · training load 22/);
   assert.match(c, /- Same day: Leg day/);
-  assert.match(text, /### Sat 14 Nov 2026 · Treadmill Run\n- Done: 4 km · time 25:00 · pace 6:15 \/km · 9\.6 km\/h · treadmill/);
+  assert.match(text, /### Sat 14 Nov 2026 · Treadmill Run\n- Planned: nothing, an extra run\n- Done: 4 km · time 25:00 · pace 6:15 \/km · 9\.6 km\/h · treadmill/);
   assert.match(text, /- How it felt: effort 7\/10 · notes: "Short cool down, 40 s rests"/);
   assert.match(text, /## Summary\n- 5 runs, 23\.2 km, 2:18:10 running, average pace 5:58 \/km, average heart rate 157 bpm/);
   assert.match(text, /\| 2 \| Mon 9 Nov \| 16 \| 12\.4 \|/);
   assert.match(text, /## Coming up\n- Sun 29 Nov 2026: Long run, 9 km/);
   assert.match(text, /Race day is Sun 28 Feb 2027, 93 days from the export\./);
+});
+
+// The plan for 9 to 27 Nov: a, b, c done; 13 Nov skipped; 19 Nov missed; d (22 Nov) done; 27 Nov is today.
+const PLANNED = [
+  { id: 'old', date: '2026-11-05', type: 'easy', km: 3, steps: ['3 km easy'], status: null, note: '' },
+  { id: 'a', date: '2026-11-09', type: 'strides', km: 3, steps: ['3 km at 5:39 to 6:13 /km (Easy)'], status: 'done', note: '' },
+  { id: 'b', date: '2026-11-11', type: 'fartlek', km: 6, steps: ['Warm up 1.5 km', '6 x 1 min fast'], status: 'done', note: '' },
+  { id: 's', date: '2026-11-13', type: 'easy', km: 4, steps: ['4 km easy'], status: 'skipped', note: 'Not feeling 100%' },
+  { id: 'c', date: '2026-11-17', type: 'strides', km: 3.5, steps: ['3.5 km easy', '6 x 20 s strides'], status: 'done', note: '' },
+  { id: 'm', date: '2026-11-19', type: 'fartlek', km: 6, steps: ['Warm up 1.5 km', '6 x 1 min fast'], status: null, note: '' },
+  { id: 'd', date: '2026-11-22', type: 'long', km: 7, steps: ['7 km easy'], status: 'done', note: '' },
+  { id: 'today', date: '2026-11-27', type: 'easy', km: 4, steps: ['4 km easy'], status: null, note: '' },
+];
+const DAILY = [
+  { date: '2026-11-07', rhr: 60 }, { date: '2026-11-10', rhr: 55, sleepHr: 58 }, { date: '2026-11-16', rhr: 54 },
+  { date: '2026-11-17', rhr: 57, sleepHr: 61 }, { date: '2026-11-26', rhr: 53 }, { date: '2026-11-28', rhr: 99 },
+];
+const CTX2 = { ...CTX, planned: PLANNED, daily: DAILY, typeName: (t) => ({ strides: 'Easy + strides', fartlek: 'Fartlek', long: 'Long run', easy: 'Easy run' }[t]) };
+
+test('share: every planned run next to what was done, missed and skipped ones too', () => {
+  const { text } = buildExport(RUNS, 'last5', '2026-11-27', CTX2);
+  assert.match(text, /- Planned runs in this time: 7\. Done 4, skipped 1, not done 1, 1 still to do today\. Extra runs: 1\n/);
+  const body = text.slice(text.indexOf('## Planned vs done'));
+  const order = ['Fri 27 Nov', 'Sun 22 Nov', 'Thu 19 Nov', 'Tue 17 Nov', 'Sat 14 Nov', 'Fri 13 Nov', 'Wed 11 Nov', 'Mon 9 Nov'].map((d) => body.indexOf(`### ${d} 2026`));
+  assert.ok(order.every((i, k) => i > 0 && (k === 0 || i > order[k - 1])), `newest first: ${order}`);
+  assert.doesNotMatch(body, /Thu 5 Nov/); // before the first of the 5 runs
+  assert.match(body, /### Thu 19 Nov 2026 · Fartlek\n- Planned: 6 km\. Warm up 1\.5 km; 6 x 1 min fast\n- Done: not done, nothing recorded\n/);
+  assert.match(body, /### Fri 13 Nov 2026 · Easy run\n- Planned: 4 km\. 4 km easy\n- Done: skipped \("Not feeling 100%"\)\n/);
+  assert.match(body, /### Fri 27 Nov 2026 · Easy run\n- Planned: 4 km\. 4 km easy\n- Done: not yet, it is today\n/);
+  assert.equal((body.match(/### Tue 17 Nov/g) || []).length, 1, 'a done run appears once, with its plan');
+  // Resting HR on the run's day, and the daily table for the same stretch (9 to 27 Nov), newest first.
+  assert.match(body, /- Heart rate: average 159 bpm · max 178 bpm · 990 heartbeats per km · resting 57 bpm that day/);
+  const daily = text.slice(text.indexOf('## Daily heart rate'));
+  assert.match(daily, /^## Daily heart rate \(from Garmin\)\n- Average: resting 55 bpm over 4 days · asleep 60 bpm over 2 days\n\n\| Date \| Resting HR \| Asleep HR \|\n\|---\|---\|---\|\n\| Thu 26 Nov 2026 \| 53 \| - \|\n/);
+  assert.doesNotMatch(daily, /Sat 7 Nov|Sat 28 Nov/);
+  // (55 + 54 + 57 + 53) / 4 = 54.75 -> 55; (58 + 61) / 2 = 59.5 -> 60
+});
+
+test('share: one run gets the 7 days of resting heart rate up to it; no Garmin data, no section', () => {
+  const one = buildExport(RUNS, 'id:c', '2026-11-27', CTX2).text;
+  assert.match(one, /## Daily heart rate \(from Garmin\), the 7 days up to this one\n- Average: resting 56 bpm over 2 days · asleep 61 bpm over 1 day\n/); // 11 to 17 Nov: (54 + 57) / 2 = 55.5
+  assert.match(one, /\| Tue 17 Nov 2026 \| 57 \| 61 \|\n\| Mon 16 Nov 2026 \| 54 \| - \|\n/);
+  assert.doesNotMatch(one, /Tue 10 Nov/);
+  assert.doesNotMatch(one, /Planned vs done|Not done/);
+  assert.doesNotMatch(buildExport(RUNS, 'last5', '2026-11-27', CTX).text, /Daily heart rate|resting \d+ bpm that day/);
+  const onlyRest = buildExport(RUNS, 'id:c', '2026-11-27', { ...CTX2, daily: [{ date: '2026-11-17', rhr: 57 }] }).text;
+  assert.match(onlyRest, /- Average: resting 57 bpm over 1 day\n\n\| Date \| Resting HR \|\n\|---\|---\|\n\| Tue 17 Nov 2026 \| 57 \|\n/);
 });
 
 test('share for AI: one run has no summary; no runs says so', () => {

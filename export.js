@@ -1,6 +1,7 @@
 // "Share for AI": your runs as one plain-text (Markdown) file that ChatGPT, Claude or any AI chat
 // can read. It starts with context (goal, paces, heart rate zones) so the AI knows what "easy" means
-// for you, then lists each run with what was planned and what you did. Pure, so it can be tested.
+// for you, then lists every planned run (done, skipped or missed) next to what you did, plus extra
+// runs, and your daily resting heart rate from Garmin. Pure, so it can be tested.
 import { fmtDate, addDays, daysBetween } from './dates.js';
 import { fmtTime, fmtPace } from './vdot.js';
 
@@ -33,10 +34,11 @@ function runText(r, c) {
   const title = r.type === 'extra' ? (r.name || 'Extra run (not in the plan)') : c.typeName(r.type);
   let t = `### ${longDate(r.date)} · ${title}\n`;
   if (planned) t += `- Planned: ${planned.km} km. ${planned.steps.join('; ')}\n`;
+  else if (r.type === 'extra') t += `- Planned: nothing, an extra run\n`;
   t += line('Done', [`${Math.round(r.km * 100) / 100} km`, r.sec && `time ${fmtTime(r.sec)}`, r.sec && r.km && `pace ${fmtPace(r.sec / r.km)} /km`,
     r.sec && r.km && `${(r.km / (r.sec / 3600)).toFixed(1)} km/h`, r.treadmill ? 'treadmill' : 'outdoor']);
   t += line('Heart rate', [r.hr && `average ${Math.round(r.hr)} bpm`, r.maxHr && `max ${Math.round(r.maxHr)} bpm`,
-    r.hr && r.sec && r.km && `${Math.round((r.hr * r.sec) / 60 / r.km)} heartbeats per km`]);
+    r.hr && r.sec && r.km && `${Math.round((r.hr * r.sec) / 60 / r.km)} heartbeats per km`, restOn(c, r.date) && `resting ${restOn(c, r.date)} bpm that day`]);
   const z = c.zonesFor(r);
   if (z && z.total) {
     t += `- Time in zones${z.estimated ? ' (estimated from average heart rate)' : ''}: ${z.sec.map((s, i) => `Z${i + 1} ${fmtTime(Math.round(s))} (${pct(s, z.total)}%)`).join(', ')}\n`;
@@ -48,6 +50,32 @@ function runText(r, c) {
   t += line('How it felt', [r.rpe && `effort ${r.rpe}/10`, r.note && `notes: "${r.note.replace(/\s+/g, ' ').trim()}"`]);
   const gym = c.gymOn(r.date);
   if (gym.length) t += `- Same day: ${gym.join(', ')}\n`;
+  return t;
+}
+
+const restOn = (c, date) => (c.daily || []).find((d) => d.date === date)?.rhr || null;
+
+// A planned run with no run data: skipped, missed, or still to do today.
+function planText(w, today, c) {
+  let t = `### ${longDate(w.date)} · ${c.typeName(w.type)}\n- Planned: ${w.km} km. ${w.steps.join('; ')}\n`;
+  t += `- Done: ${w.status === 'skipped' ? `skipped${w.note ? ` ("${w.note}")` : ''}`
+    : w.status === 'done' ? 'ticked off, no run data'
+      : w.date === today ? 'not yet, it is today' : 'not done, nothing recorded'}\n`;
+  const gym = c.gymOn(w.date);
+  if (gym.length) t += `- Same day: ${gym.join(', ')}\n`;
+  return t;
+}
+
+// Garmin's resting heart rate for each day from..to (and sleeping heart rate when Garmin sends it).
+function dailyText(days, from, to, title) {
+  const d = (days || []).filter((x) => x.date >= from && x.date <= to && (x.rhr || x.sleepHr));
+  if (!d.length) return '';
+  const avg = (k) => { const v = d.map((x) => x[k]).filter(Boolean); return v.length ? `${Math.round(v.reduce((a, b) => a + b, 0) / v.length)} bpm over ${v.length} day${v.length === 1 ? '' : 's'}` : null; };
+  const sleep = d.some((x) => x.sleepHr);
+  let t = `\n## Daily heart rate (from Garmin)${title}\n`;
+  t += line('Average', [avg('rhr') && `resting ${avg('rhr')}`, sleep && `asleep ${avg('sleepHr')}`]);
+  t += `\n| Date | Resting HR |${sleep ? ' Asleep HR |' : ''}\n|---|---|${sleep ? '---|' : ''}\n`;
+  for (const x of [...d].reverse()) t += `| ${longDate(x.date)} | ${x.rhr ?? '-'} |${sleep ? ` ${x.sleepHr ?? '-'} |` : ''}\n`;
   return t;
 }
 
@@ -75,6 +103,9 @@ export function buildExport(allRuns, choice, today, c) {
   // Other training in the same stretch of time as the runs (none for a single run).
   const from = choice === 'weeks4' ? addDays(today, -27) : runs[0]?.date;
   const cross = single || (choice.startsWith('id:') || !from ? [] : (c.cross || []).filter((x) => x.date >= (choice === 'all' ? '0' : from) && x.date <= today));
+  // Several runs: the whole stretch of time, so planned runs that weren't done show up too.
+  const many = !single && !choice.startsWith('id:') && choice !== 'last';
+  const plans = many && from ? (c.planned || []).filter((w) => w.date >= (choice === 'all' ? '0' : from) && w.date <= today) : [];
   const label = single ? 'One session of other training' : choice.startsWith('id:') ? 'One run' : CHOICES[choice].label;
   let t = `# My running data (from Runplan)\n\n`;
   t += single ? `Exported ${longDate(today)}. ${label}.\n` : `Exported ${longDate(today)}. ${label}: ${runs.length} run${runs.length === 1 ? '' : 's'}${runs.length ? `, ${longDate(runs[0].date)} to ${longDate(runs.at(-1).date)}` : ''}${cross.length ? `, plus ${cross.length} session${cross.length === 1 ? '' : 's'} of other training` : ''}.\n`;
@@ -90,26 +121,43 @@ export function buildExport(allRuns, choice, today, c) {
   if (c.usualWeek) t += `- Usual week of gym and other training: ${c.usualWeek}\n`;
   t += '\n';
 
-  if (runs.length > 1) {
+  if (many && (runs.length > 1 || plans.length)) {
     const km = runs.reduce((s, r) => s + (r.km || 0), 0);
     const timed = runs.filter((r) => r.sec && r.km);
     const sec = timed.reduce((s, r) => s + r.sec, 0), tkm = timed.reduce((s, r) => s + r.km, 0);
     const withHr = runs.filter((r) => r.hr && r.sec);
     const hrAvg = withHr.length ? withHr.reduce((s, r) => s + r.hr * r.sec, 0) / withHr.reduce((s, r) => s + r.sec, 0) : null;
-    t += `## Summary\n- ${runs.length} runs, ${Math.round(km * 10) / 10} km${sec ? `, ${fmtTime(sec)} running, average pace ${fmtPace(sec / tkm)} /km` : ''}${hrAvg ? `, average heart rate ${Math.round(hrAvg)} bpm` : ''}\n`;
+    t += `## Summary\n- ${runs.length} run${runs.length === 1 ? '' : 's'}, ${Math.round(km * 10) / 10} km${sec ? `, ${fmtTime(sec)} running, average pace ${fmtPace(sec / tkm)} /km` : ''}${hrAvg ? `, average heart rate ${Math.round(hrAvg)} bpm` : ''}\n`;
+    if (plans.length) {
+      const n = (f) => plans.filter(f).length;
+      const missed = n((w) => !w.status && w.date < today), skipped = n((w) => w.status === 'skipped'), todo = n((w) => !w.status && w.date === today);
+      t += `- Planned runs in this time: ${plans.length}. Done ${n((w) => w.status === 'done')}, skipped ${skipped}, not done ${missed}${todo ? `, ${todo} still to do today` : ''}. Extra runs: ${runs.filter((r) => r.type === 'extra').length}\n`;
+    }
     const z = c.zonesTotal(runs);
     if (z && z.total) t += `- Time in zones, all these runs: ${z.sec.map((s, i) => `Z${i + 1} ${pct(s, z.total)}%`).join(', ')}\n`;
     if (c.weeks.length) {
       t += `\n| Week | Starts | Planned km | Done km |\n|---|---|---|---|\n`;
-      for (const w of c.weeks.filter((w) => w.end >= runs[0].date && w.start <= today)) t += `| ${w.n} | ${fmtDate(w.start)} | ${w.planned} | ${w.done} |\n`;
+      for (const w of c.weeks.filter((w) => w.end >= (runs[0]?.date || from) && w.start <= today)) t += `| ${w.n} | ${fmtDate(w.start)} | ${w.planned} | ${w.done} |\n`;
     }
     t += '\n';
   }
 
-  if (!single) {
-    t += `## Runs (newest first)\n\n`;
-    t += runs.length ? [...runs].reverse().map((r) => runText(r, c)).join('\n') : 'No runs yet.\n';
+  if (!single && !many) {
+    t += `## Run\n\n`;
+    t += runs.length ? runs.map((r) => runText(r, c)).join('\n') : 'No runs yet.\n';
   }
+  if (many) {
+    // Every planned run in this time next to what was done, plus extra runs. Newest first.
+    const ids = new Set(runs.map((r) => r.id));
+    const items = [...runs.map((r) => ({ date: r.date, text: () => runText(r, c) })),
+      ...plans.filter((w) => !ids.has(w.id)).map((w) => ({ date: w.date, text: () => planText(w, today, c) }))]
+      .sort((a, b) => b.date.localeCompare(a.date));
+    t += `## Planned vs done (newest first)\nEvery run in my plan for this time with what I actually did, plus runs I added.\n\n`;
+    t += items.length ? items.map((x) => x.text()).join('\n') : 'No runs yet.\n';
+  }
+  const one = single ? single[0] : !many ? runs[0] : null;
+  t += one ? dailyText(c.daily, addDays(one.date, -6), one.date, ', the 7 days up to this one')
+    : many ? dailyText(c.daily, from, today, '') : '';
   if (cross.length) t += `${single ? '' : '\n'}## Other training${single ? '' : ' (newest first)'}\nRowing, cardio, HIIT and similar, recorded on a Garmin watch.${single ? '' : ' Not counted in the run numbers above.'}\n\n${[...cross].reverse().map((x) => crossText(x, c)).join('\n')}`;
   if (c.next.length) t += `\n## Coming up\n${c.next.map((w) => `- ${longDate(w.date)}: ${c.typeName(w.type)}, ${w.km} km`).join('\n')}\n`;
   if (c.raceDate) t += `\nRace day is ${longDate(c.raceDate)}, ${daysBetween(today, c.raceDate)} days from the export.\n`;

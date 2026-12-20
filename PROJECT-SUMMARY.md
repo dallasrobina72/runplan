@@ -1,13 +1,13 @@
 # Runplan: project summary and handover
 
-A free, Runna-style running app for iPhone. Live at https://dallasrobina72.github.io/runplan/ from the public GitHub repo dallasrobina72/runplan. Current version: **26** (sent 29 Nov 2026).
+A free, Runna-style running app for iPhone. Live at https://dallasrobina72.github.io/runplan/ from the public GitHub repo dallasrobina72/runplan. Current version: **28** (sent 14 Dec 2026).
 
 ## Start here (for a new chat)
 - **Get the code:** `git clone https://github.com/dallasrobina72/runplan.git`. The repo is public and holds every app file at the top level.
-- **Tests:** not on GitHub. They are in this project as `claude/tests/plan.test.js`. Put the file in a `tests/` folder next to the app files and run `node --test tests/plan.test.js` (65 tests, all passing at version 26).
+- **Tests:** in the `tests/` folder on GitHub (since the full v26 upload) and in this project as `claude/tests/plan.test.js`. Run `node --test tests/plan.test.js` (67 tests, all passing at version 28). Note: `node --test tests/` (the folder) fails on Node 22; name the file.
 - **Releasing:** Dallas uploads files himself on the GitHub website (no push access from chats). Send only the changed files in one zip and name them.
-- **Save every update to his laptop** in `C:\Dallas Files\Running App` (when the chat is linked to it): a folder `runplan-update-vNN` with just the changed files, plus a full copy `runplan-full-vNN` (all app files, tests, README, package.json and this summary). Version 26 is the latest there. Sending image files (icons) to the laptop changes them, so copy icons on the laptop from an older folder instead (they haven't changed since `archive\runplan-app-filesv5`; older versions now live in the `archive` folder), then compare checksums.
-- **Every release:** bump `VERSION` in sw.js (now `runplan-v26`) and the label at the bottom of Settings in app.js (now `version 26`) together.
+- **Save every update to his laptop** in `C:\Dallas Files\Running App` (when the chat is linked to it): a folder `runplan-update-vNN` with just the changed files, plus a full copy `runplan-full-vNN` (all app files, tests, README, package.json and this summary). Version 28 is the latest there. Sending image files (icons) to the laptop changes them, so copy icons on the laptop from an older folder instead (they haven't changed since `archive\runplan-app-filesv5`; older versions now live in the `archive` folder), then compare checksums.
+- **Every release:** bump `VERSION` in sw.js (now `runplan-v28`) and the label at the bottom of Settings in app.js (now `version 28`) together.
 
 ## How Dallas wants the work done
 - **Check everything before sending an update:** rebuild his real plan on the old and new code and compare every week, check everything else that uses the changed code, run the tests (add one for the new behaviour), and test the update path in a phone-like browser.
@@ -51,7 +51,7 @@ A free, Runna-style running app for iPhone. Live at https://dallasrobina72.githu
 
 **Garmin sync (free)**
 - Garmin → intervals.icu → Runplan, using his intervals.icu API key (the Strava API is paid; Strava stays for social).
-- Pulls runs and walks: distance, time, pace, average and max HR, cadence, elevation, calories, treadmill or outdoor, run/walk time, second-by-second HR, and resting HR (14-day average).
+- Pulls runs and walks: distance, time, pace, average and max HR, cadence, elevation, calories, treadmill or outdoor, run/walk time, second-by-second HR, and daily resting HR (14-day average shown) plus sleeping HR when Garmin sends it.
 - intervals.icu does not receive VO2 max from Garmin, so there is a manual box.
 - Deleted runs never come back.
 
@@ -83,6 +83,16 @@ A free, Runna-style running app for iPhone. Live at https://dallasrobina72.githu
 - 5th run: a rest day's sheet has "Add an easy run here" (the week's easy run length, 5 km if none). Added runs (`added: true`) are kept through rebuilds and can be removed.
 - The rowing gym session from version 24 is now "Norwegian 4x4 (rowing)".
 - Rebuild week numbers now continue from the last kept week.
+
+**Version 27 (made in another chat): route server**
+- Routes call `https://api.heigit.org/openrouteservice/...` instead of `api.openrouteservice.org` (routes.js BASE and the Test key link in routeui.js). Version 28 updated the route test to match.
+- Reason: OpenRouteService retired the old address. Not yet confirmed working on his phone (14 Dec). Risk: in May 2026 OpenRouteService said browser access to the new address wasn't fully working. If Test key works but in-app routes say "No answer", build a small relay.
+
+**Version 28: Share has planned vs done and daily heart rate**
+- Several runs (Last 5 runs, Last 4 weeks, All runs): the runs section is now "Planned vs done", newest first. Every planned run in that stretch (from the first run in the choice, or 28 days for Last 4 weeks, or the whole plan for All) is listed with what was done: the run's numbers, "skipped" (with its note), "not done, nothing recorded", "ticked off, no run data", or "not yet, it is today". Extra runs say "Planned: nothing, an extra run". Summary adds: planned runs, done, skipped, not done, extra runs.
+- Daily heart rate (from Garmin): a table of each day's resting heart rate (and average sleeping heart rate when Garmin sends `avgSleepingHR`) for the same stretch, with averages. A single run or session gets the 7 days up to it. Each run's heart rate line adds "resting N bpm that day".
+- Garmin's all-day average heart rate is not available: intervals.icu wellness only has resting and sleeping heart rate. The 14-day average resting HR was already in the file's About me.
+- Sync stores `sleepHr` in `S.sync.wellness` (still the last 120 days). Charts and fitness only read `rhr` and `vo2`, so they are unchanged.
 
 **Other training (version 24)**
 - Rowing, cardio, HIIT, bike, elliptical, stair stepper and swims sync from Garmin via intervals.icu (types Rowing, VirtualRow, Workout = Garmin Cardio, HighIntensityIntervalTraining, Crossfit, Elliptical, StairStepper, Ride, VirtualRide, Swim). Strength (WeightTraining) is left out. Stored in their own list (`cross`), so run km, paces, fitness score, records and zone totals for runs are untouched.
@@ -131,7 +141,7 @@ A free, Runna-style running app for iPhone. Live at https://dallasrobina72.githu
 | routes.js | Route logic: loops, start to finish with detours, hill sessions, measuring the hill, GPS tracks from runs, GPX files. |
 | routeui.js | Route screens: the route section on each run, the planner, My hill, My routes in Settings. |
 | leaflet.js, leaflet.css | The free map library (Leaflet 1.9.4). |
-| export.js | Builds the Share text file of runs. |
+| export.js | Builds the Share text file: planned vs done for every run, daily resting heart rate, other training. |
 | cross.js | Other training: which Garmin types count, syncing, 5-second heart rate, hard efforts and the 4x4 check. |
 | training.js | Gym and football sessions, hard days, clashes, swaps. |
 | store.js | Saving on the phone (localStorage key `runplan.v1`) and backup files. |
@@ -139,7 +149,7 @@ A free, Runna-style running app for iPhone. Live at https://dallasrobina72.githu
 | sw.js | Offline use and updates. |
 | manifest.webmanifest, icons | Home Screen app details. |
 | package.json | Tells Node the files are modules, for the tests. |
-| tests/plan.test.js | 65 automatic checks (in this project, not on GitHub). One compares against `check/plan.before-v25.js` when that copy exists. |
+| tests/plan.test.js | 67 automatic checks (on GitHub and in this project). One compares against `check/plan.before-v25.js` when that copy exists. |
 
 ## How to release an update
 1. Upload the changed files to the top of the repo and press Commit changes.
